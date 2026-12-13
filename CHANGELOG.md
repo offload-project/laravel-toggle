@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.2.0 - 2026-12-13
+
+### Added
+- Timestamp-based flags [#17](https://github.com/offload-project/laravel-toggle/pull/17)
+
+### Documentation
+- Update badges ([093caf2](https://github.com/offload-project/laravel-toggle/commit/093caf222019875bae58d62c68e942e86fa185ba))
+
 ## v2.1.0 - 2026-06-14
 
 ### Other
