@@ -71,6 +71,14 @@ return [
     | Example:
     |     'new-checkout' => env('TOGGLE_NEW_CHECKOUT', false),
     |
+    | A flag can also be an array to limit it to a time window. Either bound
+    | may be omitted; "active" defaults to true. The start is inclusive and
+    | the end is exclusive, both in the application timezone:
+    |     'holiday-sale' => [
+    |         'starts_at' => '2026-12-20 00:00',
+    |         'ends_at' => '2026-12-27 00:00',
+    |     ],
+    |
     */
 
     'flags' => [

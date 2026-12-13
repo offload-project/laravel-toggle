@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace OffloadProject\Toggle\Drivers;
 
+use LogicException;
 use OffloadProject\Toggle\Contracts\Driver;
+use OffloadProject\Toggle\Contracts\SchedulableDriver;
+use OffloadProject\Toggle\Support\Window;
 
-class PerFlagDriver implements Driver
+class PerFlagDriver implements SchedulableDriver
 {
     /**
      * @param  array<int, string>  $databaseFlags
@@ -35,6 +38,23 @@ class PerFlagDriver implements Driver
         return $this->driverFor($name)->delete($name);
     }
 
+    public function schedule(string $name, Window $window): bool
+    {
+        return $this->schedulableDriverFor($name)->schedule($name, $window);
+    }
+
+    public function unschedule(string $name): bool
+    {
+        return $this->schedulableDriverFor($name)->unschedule($name);
+    }
+
+    public function window(string $name): ?Window
+    {
+        $driver = $this->driverFor($name);
+
+        return $driver instanceof SchedulableDriver ? $driver->window($name) : null;
+    }
+
     public function has(string $name): bool
     {
         return $this->driverFor($name)->has($name);
@@ -49,9 +69,9 @@ class PerFlagDriver implements Driver
         $result = [];
 
         // Config flags from config driver only
-        foreach ($this->configFlags as $flag => $value) {
+        foreach (array_keys($this->configFlags) as $flag) {
             if (! isset($databaseFlagSet[$flag])) {
-                $result[$flag] = $configResults[$flag] ?? (bool) $value;
+                $result[$flag] = $configResults[$flag] ?? false;
             }
         }
 
@@ -89,6 +109,17 @@ class PerFlagDriver implements Driver
         }
 
         return $this->defaultDriver;
+    }
+
+    protected function schedulableDriverFor(string $name): SchedulableDriver
+    {
+        $driver = $this->driverFor($name);
+
+        if (! $driver instanceof SchedulableDriver) {
+            throw new LogicException("Toggle '{$name}' resolves through ".$driver::class.', which does not support scheduling.');
+        }
+
+        return $driver;
     }
 
     /**
