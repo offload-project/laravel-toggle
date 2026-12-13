@@ -1,6 +1,6 @@
 ---
 name: Laravel Toggle
-description: Conventions and APIs for the offload-project/laravel-toggle package — config and database feature toggles, per-flag driver routing, Blade directives, Inertia sharing, and cache management.
+description: Conventions and APIs for the offload-project/laravel-toggle package — config and database feature toggles, per-flag driver routing, scheduled (time-windowed) flags, Blade directives, Inertia sharing, and cache management.
 compatible_agents:
   - Claude Code
   - Cursor
@@ -19,6 +19,7 @@ tags:
 `offload-project/laravel-toggle` is a Laravel 11/12/13 package (PHP 8.3+) for global on/off feature flags. It ships:
 
 - A `ToggleManager` resolved via the `Toggle` facade (`OffloadProject\Toggle\Facades\Toggle`).
+- Scheduled flags: a flag can be limited to a `starts_at` / `ends_at` window (`Toggle::schedule()`, `Toggle::unschedule()`, `Toggle::window()`), backed by the `SchedulableDriver` contract and the `OffloadProject\Toggle\Support\Window` value object.
 - A `Driver` contract with three implementations: `ConfigDriver` (read-only, env-driven), `DatabaseDriver` (mutable at runtime with config fallback), and `PerFlagDriver` (routes each flag to the config or database driver based on `flags` / `database_flags` lists).
 - A `Toggle` Eloquent model (`OffloadProject\Toggle\Models\Toggle`) backing the database driver.
 - Blade directives `@toggle`, `@elsetoggle`, `@endtoggle`.
@@ -77,10 +78,17 @@ Apply this skill when working in a Laravel app that has `offload-project/laravel
 22. `php artisan toggle:list` shows all defined flags and current state — useful for verifying a deploy or debugging which driver a flag is resolving through.
 23. `php artisan toggle:cache-clear [name]` clears the cache for a specific flag or all flags.
 
+### Scheduled flags
+
+24. To limit a flag to a time window, use an array in config (`'sale' => ['starts_at' => '2026-12-20', 'ends_at' => '2026-12-27']`, with `active` defaulting to `true`) or `Toggle::schedule($name, from: ..., until: ...)` for database-routed flags. A flag is on only when it's enabled **and** now is inside the window; the start is inclusive, the end exclusive, and either bound may be null.
+25. `Toggle::schedule()` also enables the flag. `enable()` / `disable()` keep an existing window; use `Toggle::unschedule()` to remove it. Config flags are read-only, so `schedule()` / `unschedule()` on them throw `ReadOnlyDriverException`.
+26. Don't build your own "is it time yet?" checks around `Toggle::active()` or use scheduled jobs to call `enable()` / `disable()` at a set time — use a window. Cached values expire at the window's start and end, so the flag flips on time.
+27. Window columns are added by a migration. In an existing app, re-publish (`vendor:publish --tag=toggle-migrations`) and migrate before calling `Toggle::schedule()`; until then it returns `false`.
+
 ### Naming
 
-24. Use kebab-case for flag names (`new-checkout`, `dark-mode`). The Inertia middleware converts these to camelCase for the frontend; mixing snake_case or PascalCase breaks that contract.
-25. Prefix `TOGGLE_` env vars and shout-case the rest (`TOGGLE_NEW_CHECKOUT`). The `toggle:create` command follows this convention; match it for hand-added flags.
+28. Use kebab-case for flag names (`new-checkout`, `dark-mode`). The Inertia middleware converts these to camelCase for the frontend; mixing snake_case or PascalCase breaks that contract.
+29. Prefix `TOGGLE_` env vars and shout-case the rest (`TOGGLE_NEW_CHECKOUT`). The `toggle:create` command follows this convention; match it for hand-added flags.
 
 ## Examples
 
@@ -114,6 +122,25 @@ if (Toggle::active('new-checkout')) {
 if (Toggle::inactive('dark-mode')) {
     // Light mode only
 }
+```
+
+### Scheduling a flag
+
+```php
+// config/toggle.php — read-only window
+'flags' => [
+    'holiday-sale' => ['starts_at' => '2026-12-20 00:00', 'ends_at' => '2026-12-27 00:00'],
+],
+```
+
+```php
+use OffloadProject\Toggle\Facades\Toggle;
+
+// Database-routed flag, set at runtime
+Toggle::schedule('beta-access', from: now()->addDay(), until: now()->addMonth());
+
+Toggle::window('beta-access')?->startsAt; // CarbonImmutable|null
+Toggle::unschedule('beta-access');        // stays enabled, no window
 ```
 
 ### Using a backed enum
@@ -202,7 +229,8 @@ it('shows the new checkout when enabled', function () {
 - ❌ Querying the `toggles` table with raw Eloquent in feature code — use the facade so the cache and config fallback stay consistent.
 - ❌ Calling `Toggle::enable()` / `disable()` / `delete()` on a flag that's only in `config('toggle.flags')` — `ReadOnlyDriverException` will be thrown. Add the flag to `database_flags` (or switch `TOGGLE_DRIVER` to `database`).
 - ❌ Wrapping every `Toggle::active()` in try/catch. With `TOGGLE_DEFAULT` set to `false` or `true`, undefined flags don't throw; with `exception` only undefined flags throw and the right fix is to declare the flag.
-- ❌ Manually clearing the cache after `Toggle::enable()` / `disable()` — those facade methods already do it.
+- ❌ Manually clearing the cache after `Toggle::enable()` / `disable()` / `schedule()` / `unschedule()` — those facade methods already do it.
+- ❌ Scheduling `enable()` / `disable()` calls with the task scheduler for time-limited flags — use `Toggle::schedule()` or a config window instead.
 - ❌ Putting sensitive admin kill-switches in the same flag namespace as user-facing flags when `ShareTogglesWithInertia` is enabled — they will leak to the browser.
 - ❌ Subclassing `OffloadProject\Toggle\Models\Toggle` to add behavior. Use events on the model or a separate service; the model is part of the driver wiring.
 - ❌ Mixing snake_case / camelCase flag names. The Inertia middleware camelCases kebab-case names — anything else produces inconsistent prop keys.

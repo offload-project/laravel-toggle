@@ -13,6 +13,7 @@ flags, database-driven toggles, or both.
 
 - **Two storage drivers** - Config (environment variables) or Database (runtime toggleable)
 - **Per-flag driver routing** - Mix config and database flags in the same app via `database_flags`
+- **Scheduled flags** - Limit a flag to a time window with `starts_at` / `ends_at`, from config or at runtime
 - **Layered approach** - Database driver falls back to config, allowing gradual migration
 - **Built-in caching** - Configurable cache store and TTL for performance
 - **Blade directives** - `@toggle`, `@elsetoggle`, `@endtoggle` for clean templates
@@ -37,6 +38,7 @@ flags, database-driven toggles, or both.
     - [Caching](#caching)
 - [Usage](#usage)
     - [Facade methods](#facade-methods)
+    - [Scheduled flags](#scheduled-flags)
     - [Using enums](#using-enums)
     - [Eloquent model](#eloquent-model)
     - [Inertia](#inertia)
@@ -188,6 +190,11 @@ Toggle::enable('feature-name');   // Enable a toggle
 Toggle::disable('feature-name');  // Disable a toggle
 Toggle::delete('feature-name');   // Remove from database
 
+// Limit a toggle to a time window (database driver only)
+Toggle::schedule('feature-name', from: '2026-12-20', until: '2026-12-27');
+Toggle::unschedule('feature-name'); // Remove the window, keep the on/off state
+Toggle::window('feature-name');     // Window|null
+
 // Get all toggles
 Toggle::all(); // ['feature-name' => true, ...]
 
@@ -195,6 +202,58 @@ Toggle::all(); // ['feature-name' => true, ...]
 Toggle::forgetCache('feature-name'); // Clear specific toggle
 Toggle::flushCache();                // Clear all toggles
 ```
+
+### Scheduled flags
+
+A flag can be limited to a time window. It's active only when it's enabled **and** the current time is inside the
+window. The start is inclusive, the end is exclusive, and either bound can be left open. Times use the application
+timezone.
+
+In config, use an array instead of a boolean. `active` defaults to `true`:
+
+```php
+// config/toggle.php
+
+'flags' => [
+    'holiday-sale' => [
+        'starts_at' => '2026-12-20 00:00',
+        'ends_at' => '2026-12-27 00:00',
+    ],
+    'new-pricing' => [
+        'active' => env('TOGGLE_NEW_PRICING', true),
+        'starts_at' => env('TOGGLE_NEW_PRICING_STARTS_AT'),
+    ],
+],
+```
+
+For database flags, schedule them at runtime. `schedule()` also enables the flag; `enable()` and `disable()` keep an
+existing window:
+
+```php
+use OffloadProject\Toggle\Facades\Toggle;
+
+Toggle::schedule('holiday-sale', from: '2026-12-20', until: '2026-12-27');
+Toggle::schedule('beta-access', from: now()->addDay());  // open-ended
+Toggle::schedule('legacy-banner', until: now()->addWeek());
+
+Toggle::unschedule('holiday-sale'); // remove the window; the flag stays enabled
+
+$window = Toggle::window('holiday-sale'); // OffloadProject\Toggle\Support\Window|null
+$window?->startsAt; // CarbonImmutable|null
+$window?->endsAt;   // CarbonImmutable|null
+```
+
+Cached values expire when a window opens or closes, so a scheduled flag flips on time even with a long cache TTL.
+`toggle:list` shows each flag's window and whether it's pending, open or ended.
+
+Existing installs need the new columns. Publish and run the migrations again:
+
+```bash
+php artisan vendor:publish --tag=toggle-migrations
+php artisan migrate
+```
+
+Until the migration has run, database flags keep working without windows, and `Toggle::schedule()` returns `false`.
 
 ### Using enums
 
@@ -274,7 +333,7 @@ if (flags.newCheckout) {
 php artisan toggle:list
 ```
 
-Displays a table of all defined toggles and their current state.
+Displays a table of all defined toggles, their current state, and any time window.
 
 ### Create a toggle
 

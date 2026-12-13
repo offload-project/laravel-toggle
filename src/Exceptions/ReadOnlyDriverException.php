@@ -15,6 +15,13 @@ class ReadOnlyDriverException extends RuntimeException
         );
     }
 
+    public static function cannotSchedule(string $name): self
+    {
+        return new self(
+            "Cannot schedule toggle '{$name}': the config driver is read-only. Set 'starts_at' / 'ends_at' for the flag in config/toggle.php, or use the database driver."
+        );
+    }
+
     public static function cannotDelete(string $name): self
     {
         return new self(

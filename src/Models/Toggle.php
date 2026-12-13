@@ -10,6 +10,8 @@ use OffloadProject\Toggle\Facades\Toggle as ToggleFacade;
 /**
  * @property string $name
  * @property bool $active
+ * @property \Illuminate\Support\Carbon|null $starts_at
+ * @property \Illuminate\Support\Carbon|null $ends_at
  * @property \Illuminate\Support\Carbon|null $created_at
  * @property \Illuminate\Support\Carbon|null $updated_at
  */
@@ -19,11 +21,15 @@ class Toggle extends Model
     protected $fillable = [
         'name',
         'active',
+        'starts_at',
+        'ends_at',
     ];
 
     /** @var array<string, string> */
     protected $casts = [
         'active' => 'boolean',
+        'starts_at' => 'datetime',
+        'ends_at' => 'datetime',
     ];
 
     public function getTable(): string

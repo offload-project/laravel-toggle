@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace OffloadProject\Toggle;
 
 use BackedEnum;
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
 use Illuminate\Cache\CacheManager;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use InvalidArgumentException;
 use OffloadProject\Toggle\Contracts\Driver;
+use OffloadProject\Toggle\Contracts\SchedulableDriver;
 use OffloadProject\Toggle\Exceptions\ToggleNotFoundException;
+use OffloadProject\Toggle\Support\Window;
 use RuntimeException;
 use Throwable;
 
@@ -33,24 +38,31 @@ class ToggleManager
     {
         $key = $this->normalizeKey($name);
 
-        if ($this->cacheEnabled()) {
-            try {
-                return $this->getCache()->remember(
-                    $this->cacheKey($key),
-                    $this->cacheTtl(),
-                    fn () => $this->resolve($key)
-                );
-            } catch (Throwable $exception) {
-                // Rethrow toggle-specific exceptions so that genuine bugs are not masked.
-                if ($exception instanceof ToggleNotFoundException) {
-                    throw $exception;
-                }
-                // Other exceptions (QueryException, PDOException, etc.) indicate cache
-                // unavailability - fall through to resolve without cache
-            }
+        if (! $this->cacheEnabled()) {
+            return $this->resolve($key);
         }
 
-        return $this->resolve($key);
+        try {
+            $cached = $this->getCache()->get($this->cacheKey($key));
+
+            if (is_bool($cached)) {
+                return $cached;
+            }
+        } catch (Throwable) {
+            // Cache unavailable (QueryException, PDOException, etc.) - resolve without cache
+            return $this->resolve($key);
+        }
+
+        // Resolve outside the cache guard so driver errors and ToggleNotFoundException propagate.
+        $value = $this->resolve($key);
+
+        try {
+            $this->getCache()->put($this->cacheKey($key), $value, $this->cacheTtlFor($key));
+        } catch (Throwable) {
+            // Cache unavailable - the resolved value is still correct
+        }
+
+        return $value;
     }
 
     /**
@@ -89,6 +101,57 @@ class ToggleManager
         }
 
         return $result;
+    }
+
+    /**
+     * Enable a toggle only within a time window (database driver only).
+     *
+     * Either bound may be null for an open-ended window. The start is inclusive, the end exclusive.
+     */
+    public function schedule(
+        string|BackedEnum $name,
+        DateTimeInterface|string|null $from = null,
+        DateTimeInterface|string|null $until = null,
+    ): bool {
+        if (($from === null || $from === '') && ($until === null || $until === '')) {
+            throw new InvalidArgumentException('Toggle::schedule() needs a "from" or "until" time. Use enable() for an unscheduled toggle.');
+        }
+
+        $key = $this->normalizeKey($name);
+        $result = $this->getSchedulableDriver()->schedule($key, new Window($from, $until));
+
+        if ($result) {
+            $this->forgetCache($key);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Remove a toggle's time window, leaving its on/off state unchanged (database driver only).
+     */
+    public function unschedule(string|BackedEnum $name): bool
+    {
+        $key = $this->normalizeKey($name);
+        $result = $this->getSchedulableDriver()->unschedule($key);
+
+        if ($result) {
+            $this->forgetCache($key);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Get a toggle's time window, or null if it has none.
+     */
+    public function window(string|BackedEnum $name): ?Window
+    {
+        $driver = $this->getDriver();
+
+        return $driver instanceof SchedulableDriver
+            ? $driver->window($this->normalizeKey($name))
+            : null;
     }
 
     /**
@@ -176,6 +239,20 @@ class ToggleManager
     }
 
     /**
+     * Get the current driver, requiring scheduling support.
+     */
+    protected function getSchedulableDriver(): SchedulableDriver
+    {
+        $driver = $this->getDriver();
+
+        if (! $driver instanceof SchedulableDriver) {
+            throw new RuntimeException('The toggle driver '.$driver::class.' does not support scheduling.');
+        }
+
+        return $driver;
+    }
+
+    /**
      * Resolve a toggle value from the driver.
      */
     protected function resolve(string $name): bool
@@ -242,6 +319,32 @@ class ToggleManager
     protected function cacheTtl(): int
     {
         return (int) ($this->config['cache']['ttl'] ?? 3600);
+    }
+
+    /**
+     * Get the cache TTL for a toggle, shortened so the entry expires when its window opens or closes.
+     */
+    protected function cacheTtlFor(string $name): int
+    {
+        $ttl = $this->cacheTtl();
+
+        if ($ttl <= 0) {
+            return $ttl;
+        }
+
+        try {
+            $next = $this->window($name)?->nextTransitionAfter();
+        } catch (Throwable) {
+            return $ttl;
+        }
+
+        if ($next === null) {
+            return $ttl;
+        }
+
+        $secondsUntilTransition = $next->getTimestamp() - CarbonImmutable::now()->getTimestamp();
+
+        return max(1, min($ttl, $secondsUntilTransition));
     }
 
     /**
